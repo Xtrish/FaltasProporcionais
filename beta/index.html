@@ -406,7 +406,8 @@
             const base = aulas.map(a => Math.floor(n * a / total));
             const resto = aulas.map(a => (n * a) % total);
             let sobra = n - base.reduce((s, x) => s + x, 0);
-            const ordem = aulas.map((_, i) => i).sort((a, b) => resto[b] - resto[a] || a - b);
+            // Empate no resto: vai primeiro para a disciplina com menos aulas (como na tabela oficial)
+            const ordem = aulas.map((_, i) => i).sort((a, b) => resto[b] - resto[a] || aulas[a] - aulas[b] || a - b);
             for (let k = 0; k < sobra; k++) base[ordem[k]]++;
             return base;
         }
