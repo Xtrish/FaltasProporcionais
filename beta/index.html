@@ -219,6 +219,7 @@
         .cfg-disc th { background: #f1f5f9; font-size: 0.8rem; padding: 0.5rem; }
         .cfg-disc td { padding: 0.35rem; }
         .cfg-disc input { width: 100%; padding: 0.45rem 0.5rem; font-size: 0.9rem; }
+        .cfg-disc input[readonly] { background: #f1f5f9; color: var(--secondary); border-color: transparent; }
         .cfg-disc td:nth-child(1) { min-width: 150px; }
         .cfg-disc td:nth-child(2) { width: 80px; min-width: 64px; }
         .cfg-disc td:nth-child(3), .cfg-disc td:nth-child(4) { width: 80px; }
@@ -329,8 +330,9 @@
         <div class="cfg">
             <h2>Configurar bimestre</h2>
             <p class="ajuda">
-                Informe as aulas e o limite de faltas de cada disciplina. A tabela de distribuição
-                é gerada automaticamente pelo método dos maiores restos, o mesmo da tabela oficial.
+                Informe as aulas de cada disciplina. A tabela de distribuição é gerada pelo método
+                dos maiores restos, o mesmo da tabela oficial. O limite é calculado sozinho:
+                20% do total de aulas (arredondado para baixo), distribuído pela mesma tabela.
             </p>
 
             <div class="input-group">
@@ -345,7 +347,7 @@
                     </thead>
                     <tbody id="cfgLinhas"></tbody>
                     <tfoot>
-                        <tr><td colspan="2" style="text-align:right">Total de aulas</td><td id="cfgTotal">0</td><td colspan="2"></td></tr>
+                        <tr><td colspan="2" style="text-align:right">Total de aulas</td><td id="cfgTotal">0</td><td id="cfgMax" title="20% do total de aulas"></td><td></td></tr>
                     </tfoot>
                 </table>
             </div>
@@ -389,8 +391,8 @@
         };
         const CHAVE_LOCAL = 'faltas-config-local';
 
-        let configOficial = CONFIG_PADRAO;
-        let config = CONFIG_PADRAO;
+        let configOficial;
+        let config;
         let usandoLocal = false;
         let tabelaFaltas = [];
         let registrosAlunos = [];
@@ -404,9 +406,26 @@
             const base = aulas.map(a => Math.floor(n * a / total));
             const resto = aulas.map(a => (n * a) % total);
             let sobra = n - base.reduce((s, x) => s + x, 0);
-            const ordem = aulas.map((_, i) => i).sort((a, b) => resto[b] - resto[a] || a - b);
+            // Empate no resto: vai primeiro para a disciplina com menos aulas (como na tabela oficial)
+            const ordem = aulas.map((_, i) => i).sort((a, b) => resto[b] - resto[a] || aulas[a] - aulas[b] || a - b);
             for (let k = 0; k < sobra; k++) base[ordem[k]]++;
             return base;
+        }
+
+        // Limite de faltas: 20% do total de aulas (arredondado para baixo),
+        // distribuído entre as disciplinas pela mesma tabela.
+        const PERCENTUAL_LIMITE = 0.2;
+
+        function maxFaltas(total) {
+            return Math.floor(total * PERCENTUAL_LIMITE + 1e-9);
+        }
+
+        function calcularLimites(cfg) {
+            const aulas = cfg.disciplinas.map(d => d.aulas);
+            if (!aulas.every(a => Number.isInteger(a) && a > 0)) return cfg;
+            const total = aulas.reduce((s, a) => s + a, 0);
+            const limites = distribuir(maxFaltas(total), aulas, total);
+            return { ...cfg, disciplinas: cfg.disciplinas.map((d, i) => ({ ...d, limite: limites[i] })) };
         }
 
         function gerarTabela(cfg) {
@@ -423,17 +442,17 @@
             for (const d of cfg.disciplinas) {
                 if (!d.nome || !d.sigla) return 'Preencha o nome e a sigla de todas as disciplinas.';
                 if (!Number.isInteger(d.aulas) || d.aulas < 1) return `Aulas de "${d.nome}" deve ser um número inteiro maior que zero.`;
-                if (!Number.isInteger(d.limite) || d.limite < 0) return `Limite de "${d.nome}" deve ser um número inteiro de zero para cima.`;
             }
             return null;
         }
 
         async function carregarConfig() {
+            configOficial = calcularLimites(CONFIG_PADRAO);
             try {
                 const resp = await fetch('config.json', { cache: 'no-cache' });
                 if (resp.ok) {
                     const cfg = await resp.json();
-                    if (!validarConfig(cfg)) configOficial = cfg;
+                    if (!validarConfig(cfg)) configOficial = calcularLimites(cfg);
                 }
             } catch (e) { /* sem internet e sem cópia salva: usa o padrão */ }
 
@@ -443,7 +462,7 @@
                 const salvo = localStorage.getItem(CHAVE_LOCAL);
                 if (salvo) {
                     const cfg = JSON.parse(salvo);
-                    if (!validarConfig(cfg)) { config = cfg; usandoLocal = true; }
+                    if (!validarConfig(cfg)) { config = calcularLimites(cfg); usandoLocal = true; }
                 }
             } catch (e) { /* armazenamento indisponível */ }
 
@@ -459,7 +478,7 @@
             document.getElementById('tituloBimestre').textContent = config.bimestre || '';
             document.getElementById('tituloBimestre').style.display = config.bimestre ? '' : 'none';
             document.getElementById('limitesInfo').textContent =
-                'Limite de faltas por disciplina: ' + config.disciplinas.map(d => `${d.sigla} ${d.limite}`).join(' · ');
+                `Limite de faltas: 20% de ${total} aulas = ${maxFaltas(total)} faltas · ` + config.disciplinas.map(d => `${d.sigla} ${d.limite}`).join(' · ');
             document.getElementById('faltaLabel').textContent = `Total Faltas (0 a ${total}):`;
             document.getElementById('faltaInput').max = total;
             document.getElementById('errorMsg').textContent = `Preencha o nome e um número de faltas válido (0 a ${total}).`;
@@ -638,7 +657,7 @@
                 <td><input type="text" data-campo="nome" value="${escapeHtml(String(d.nome))}" placeholder="Ex: Inglês" aria-label="Disciplina"></td>
                 <td><input type="text" data-campo="sigla" value="${escapeHtml(String(d.sigla))}" maxlength="6" placeholder="Ing" aria-label="Sigla"></td>
                 <td><input type="number" data-campo="aulas" value="${d.aulas}" min="1" aria-label="Aulas"></td>
-                <td><input type="number" data-campo="limite" value="${d.limite}" min="0" aria-label="Limite"></td>
+                <td><input type="number" data-campo="limite" value="${d.limite}" readonly tabindex="-1" title="Calculado automaticamente (20% das aulas)" aria-label="Limite (automático)"></td>
                 <td><button class="btn-remove" title="Remover disciplina" onclick="this.closest('tr').remove(); atualizarCfg()">X</button></td>`;
         }
 
@@ -670,9 +689,9 @@
             const disciplinas = [...document.querySelectorAll('#cfgLinhas tr')].map(tr => {
                 const v = campo => tr.querySelector(`[data-campo="${campo}"]`).value.trim();
                 const num = s => s === '' ? NaN : Number(s);
-                return { nome: v('nome'), sigla: v('sigla'), aulas: num(v('aulas')), limite: num(v('limite')) };
+                return { nome: v('nome'), sigla: v('sigla'), aulas: num(v('aulas')), limite: 0 };
             });
-            return { bimestre: document.getElementById('cfgBimestre').value.trim(), disciplinas };
+            return calcularLimites({ bimestre: document.getElementById('cfgBimestre').value.trim(), disciplinas });
         }
 
         function atualizarCfg() {
@@ -684,6 +703,11 @@
 
             const total = cfg.disciplinas.reduce((s, d) => s + (Number.isInteger(d.aulas) ? d.aulas : 0), 0);
             document.getElementById('cfgTotal').textContent = total;
+            document.getElementById('cfgMax').textContent = erro ? '' : maxFaltas(total);
+            const linhas = document.querySelectorAll('#cfgLinhas tr');
+            cfg.disciplinas.forEach((d, i) => {
+                linhas[i].querySelector('[data-campo="limite"]').value = erro ? '' : d.limite;
+            });
 
             const prev = document.getElementById('cfgPreview');
             if (erro) { prev.innerHTML = '<p class="ajuda">Corrija os campos para ver a tabela.</p>'; return; }
